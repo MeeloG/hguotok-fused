@@ -92,11 +92,26 @@ jobs:
                           continue;
                       }
                   }
+                  if status.as_u16() == 401 || status.as_u16() == 403 {
+                      return Err("401".into());
+                  }
                   if !status.is_success() {
                       let txt = resp.text().await.unwrap_or_default();
                       return Err(format!("HTTP {}: {}", status.as_u16(), txt.chars().take(160).collect::<String>()));
                   }
-                  return resp.json().await.map_err(|e| err_text(&e));
+                  let value: Value = resp.json().await.map_err(|e| err_text(&e))?;
+                  if value.is_null() {
+                      return Ok(Value::Null);
+                  }
+                  if value.get("status").and_then(|v| v.as_i64()) == Some(1) {
+                      return Ok(value.get("data").cloned().unwrap_or(Value::Null));
+                  }
+                  return Err(value
+                      .get("msg")
+                      .and_then(|v| v.as_str())
+                      .filter(|s| !s.is_empty())
+                      .unwrap_or("接口返回失败")
+                      .to_string());
               }
               Err("重定向次数过多".into())
           }
@@ -152,14 +167,14 @@ jobs:
               --ks "$RUNNER_TEMP/fused.keystore" --ks-key-alias fused \
               --ks-pass "pass:fused123456" --key-pass "pass:fused123456" \
               --v4-signing-enabled false \
-              --out "artifacts/HGuoTok-fused-1.2.13-503fix-${abi}.apk" "$f"
-            "$ANDROID_SDK_ROOT/build-tools/$BT/apksigner" verify "artifacts/HGuoTok-fused-1.2.13-503fix-${abi}.apk"
+              --out "artifacts/HGuoTok-fused-1.2.13-503fix2-${abi}.apk" "$f"
+            "$ANDROID_SDK_ROOT/build-tools/$BT/apksigner" verify "artifacts/HGuoTok-fused-1.2.13-503fix2-${abi}.apk"
           done
           ls -lh artifacts
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: fused-v1.2.13-503fix
+          tag_name: fused-v1.2.13-503fix2
           name: HGuoTok + huangguo-fongmi 融合版（503 修复）
           body: 个人非商业使用；融合 HGuoTok 客户端与 huangguo-fongmi 线路/源脚本；修复上游停用 /api/edge/request 导致主页 503，改为直连 REST API。
           files: artifacts/*
