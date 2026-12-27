@@ -32,7 +32,9 @@ jobs:
           old = '("固定线路 2", "https://huangguoai.ai"),'
           new = old + '\n    ("融合线路 3 (huangguo-fongmi)", "https://huangguoai.fit"),'
           assert old in s, 'FIXED lines not found'
-          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          s = s.replace(old, new, 1)
+          s = s.replace('pub const FIXED: [(&str, &str); 2]', 'pub const FIXED: [(&str, &str); 3]', 1)
+          open(p, 'w', encoding='utf-8').write(s)
           PY
 
       - uses: pnpm/action-setup@v4
