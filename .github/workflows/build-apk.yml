@@ -37,6 +37,73 @@ jobs:
           open(p, 'w', encoding='utf-8').write(s)
           PY
 
+      - name: 修复 503（上游已停用 /api/edge/request，改为直连 REST API）
+        run: |
+          python3 - <<'PY'
+          p = 'src-tauri/src/net.rs'
+          s = open(p, encoding='utf-8').read()
+          marker = 'pub async fn edge('
+          idx = s.index(marker)
+          head, tail = s[:idx], s[idx:]
+          tail = tail.replace(marker, '#[allow(unreachable_code)]\npub async fn edge(', 1)
+          needle = '    let cur = normalize_base(origin).ok_or("业务请求必须使用安全 HTTPS 线路")?;'
+          pos = tail.index(needle)
+          tail = tail[:pos] + '    return edge_direct(origin, method, path, body, token);\n' + tail[pos:]
+          direct = r'''
+          async fn edge_direct(
+              origin: &str,
+              method: &str,
+              path: &str,
+              body: Option<Value>,
+              token: Option<&str>,
+          ) -> Result<Value, String> {
+              let cur = normalize_base(origin).ok_or("业务请求必须使用安全 HTTPS 线路")?;
+              if network_policy::strict_security()
+                  && (token.is_some()
+                      || matches!(path, "/api/account/loginByPassword" | "/api/account/registerByPassword"))
+                  && !trusted_auth_origin(&cur)
+              {
+                  return Err("镜像线路仅供游客浏览；登录/注册请切换到固定线路".into());
+              }
+              let url = format!("{cur}{}", path);
+              let referer = format!("{cur}/");
+              let m = reqwest::Method::from_bytes(method.as_bytes())
+                  .map_err(|_| "非法请求方法".to_string())?;
+              let mut next = network_policy::parse_target(&url)?;
+              for _ in 0..=3 {
+                  let (target, client) = client_for(next.as_str()).await?;
+                  let mut req = client
+                      .request(m.clone(), target.clone())
+                      .header("Accept", "application/json")
+                      .header("Referer", &referer);
+                  if let Some(b) = body.as_ref() {
+                      req = req.json(b);
+                  }
+                  if let Some(t) = token {
+                      if !t.is_empty() {
+                          req = req.header("Authorization", format!("Bearer {t}"));
+                      }
+                  }
+                  let resp = req.send().await.map_err(|e| err_text(&e))?;
+                  let status = resp.status();
+                  if matches!(status.as_u16(), 301 | 302 | 303) {
+                      if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+                          next = network_policy::redirect_target(&target, loc)?;
+                          continue;
+                      }
+                  }
+                  if !status.is_success() {
+                      let txt = resp.text().await.unwrap_or_default();
+                      return Err(format!("HTTP {}: {}", status.as_u16(), txt.chars().take(160).collect::<String>()));
+                  }
+                  return resp.json().await.map_err(|e| err_text(&e));
+              }
+              Err("重定向次数过多".into())
+          }
+          '''
+          open(p, 'w', encoding='utf-8').write(head + tail + '\n' + direct)
+          PY
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -85,15 +152,15 @@ jobs:
               --ks "$RUNNER_TEMP/fused.keystore" --ks-key-alias fused \
               --ks-pass "pass:fused123456" --key-pass "pass:fused123456" \
               --v4-signing-enabled false \
-              --out "artifacts/HGuoTok-fused-1.2.13-${abi}.apk" "$f"
+              --out "artifacts/HGuoTok-fused-1.2.13-503fix-${abi}.apk" "$f"
             "$ANDROID_SDK_ROOT/build-tools/$BT/apksigner" verify "artifacts/HGuoTok-fused-1.2.13-${abi}.apk"
           done
           ls -lh artifacts
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: fused-v1.2.13
-          name: HGuoTok + huangguo-fongmi 融合版
-          body: 个人非商业使用；融合 HGuoTok 客户端与 huangguo-fongmi 线路/源脚本。
+          tag_name: fused-v1.2.13-503fix
+          name: HGuoTok + huangguo-fongmi 融合版（503 修复）
+          body: 个人非商业使用；融合 HGuoTok 客户端与 huangguo-fongmi 线路/源脚本；修复上游停用 /api/edge/request 导致主页 503，改为直连 REST API。
           files: artifacts/*
           generate_release_notes: false
