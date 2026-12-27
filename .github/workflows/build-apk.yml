@@ -48,7 +48,7 @@ jobs:
           tail = tail.replace(marker, '#[allow(unreachable_code)]\npub async fn edge(', 1)
           needle = '    let cur = normalize_base(origin).ok_or("业务请求必须使用安全 HTTPS 线路")?;'
           pos = tail.index(needle)
-          tail = tail[:pos] + '    return edge_direct(origin, method, path, body, token);\n' + tail[pos:]
+          tail = tail[:pos] + '    return edge_direct(origin, method, path, body, token).await;\n' + tail[pos:]
           direct = r'''
           async fn edge_direct(
               origin: &str,
