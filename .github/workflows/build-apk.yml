@@ -1,0 +1,97 @@
+name: Build HGuoTok + huangguo-fongmi Fused APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Build fused Android APK (arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: zonbar/HGuoTok
+          ref: main
+
+      - name: 融合 huangguo-fongmi 内容源与线路
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/resources/huangguo-fongmi
+          curl -fsSL https://raw.githubusercontent.com/jinshengchan/huangguo-fongmi/main/huangguo_fongmi.js \
+            -o src-tauri/resources/huangguo-fongmi/huangguo_fongmi.js
+          curl -fsSL https://raw.githubusercontent.com/jinshengchan/huangguo-fongmi/main/huangguo_fongmi_config.json \
+            -o src-tauri/resources/huangguo-fongmi/huangguo_fongmi_config.json
+          python3 - <<'PY'
+          p = 'src-tauri/src/lines.rs'
+          s = open(p, encoding='utf-8').read()
+          old = '("固定线路 2", "https://huangguoai.ai"),'
+          new = old + '\n    ("融合线路 3 (huangguo-fongmi)", "https://huangguoai.fit"),'
+          assert old in s, 'FIXED lines not found'
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          PY
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 准备 Android SDK / NDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android-fused
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri android init --ci
+      - run: pnpm tauri android build --apk --split-per-abi --target aarch64
+
+      - name: 临时签名 APK（个人安装用）
+        run: |
+          set -euo pipefail
+          BT="$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)"
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/fused.keystore" -alias fused \
+            -keyalg RSA -keysize 2048 -validity 3650 \
+            -storepass fused123456 -keypass fused123456 \
+            -dname "CN=HGuoTok Fused, OU=Personal, O=Personal, L=Local, ST=Local, C=CN" >/dev/null
+          mkdir -p artifacts
+          for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
+            abi="$(basename "$(dirname "$(dirname "$f")")")"
+            "$ANDROID_SDK_ROOT/build-tools/$BT/apksigner" sign \
+              --ks "$RUNNER_TEMP/fused.keystore" --ks-key-alias fused \
+              --ks-pass "pass:fused123456" --key-pass "pass:fused123456" \
+              --v4-signing-enabled false \
+              --out "artifacts/HGuoTok-fused-1.2.13-${abi}.apk" "$f"
+            "$ANDROID_SDK_ROOT/build-tools/$BT/apksigner" verify "artifacts/HGuoTok-fused-1.2.13-${abi}.apk"
+          done
+          ls -lh artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fused-v1.2.13
+          name: HGuoTok + huangguo-fongmi 融合版
+          body: 个人非商业使用；融合 HGuoTok 客户端与 huangguo-fongmi 线路/源脚本。
+          files: artifacts/*
+          generate_release_notes: false
